@@ -1,0 +1,64 @@
+﻿<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <title>Лабораторная #1</title>
+    <link rel="stylesheet" type="text/css" href="styles.css">
+</head>
+<body>
+    <div class="sliders">
+        <h2>Лабораторная #1, Вариант 12. RGB &lt;-&gt; XYZ &lt;-&gt; HLS</h2>
+
+        <div id="warning" class="hidden">
+            Цвет вышел за границы диапазона!
+        </div>
+
+        <div class="controls">
+            <label>
+                Стандарт освещения (XYZ):
+                <select id="illuminant">
+                    <option value="D65">D65 (средний дневной свет)</option>
+                    <option value="D50">D50 (теплый дневной свет)</option>
+                    <option value="E">E (равноэнергетический источник)</option>
+                </select>
+            </label>
+            <label>
+                Стратегия выхода за границы:
+                <select id="strategy">
+                    <option value="clipping">Clipping (Обрезание)</option>
+                    <option value="scaling">Scaling (Масштабирование)</option>
+                </select>
+            </label>
+        </div>
+
+        <div class="color-picker">
+            <input type="color" id="color-picker" value="#ff0000">
+        </div>
+
+        <div class="model-group" id="rgb-group">
+            <h3>RGB</h3>
+            <div class="slider-row"><span>R</span><input type="range" id="rgb-r" min="0" max="255" value="255"><input type="number" id="num-r"></div>
+            <div class="slider-row"><span>G</span><input type="range" id="rgb-g" min="0" max="255" value="0"><input type="number" id="num-g"></div>
+            <div class="slider-row"><span>B</span><input type="range" id="rgb-b" min="0" max="255" value="0"><input type="number" id="num-b"></div>
+        </div>
+
+        <div class="model-group" id="xyz-group">
+            <h3>XYZ</h3>
+            <div class="slider-row"><span>X</span><input type="range" id="xyz-x" min="0" max="100" value="0" step="0.1"><input type="number" id="num-x"></div>
+            <div class="slider-row"><span>Y</span><input type="range" id="xyz-y" min="0" max="100" value="0" step="0.1"><input type="number" id="num-y"></div>
+            <div class="slider-row"><span>Z</span><input type="range" id="xyz-z" min="0" max="100" value="0" step="0.1"><input type="number" id="num-z"></div>
+        </div>
+
+        <div class="model-group" id="hls-group">
+            <h3>HLS</h3>
+            <div class="slider-row"><span>H</span><input type="range" id="hls-h" min="0" max="360" value="0"><input type="number" id="num-h"></div>
+            <div class="slider-row"><span>L</span><input type="range" id="hls-l" min="0" max="100" value="0"><input type="number" id="num-l"></div>
+            <div class="slider-row"><span>S</span><input type="range" id="hls-s" min="0" max="100" value="0"><input type="number" id="num-s"></div>
+        </div>
+
+    </div>
+    <script src="model.js"></script>
+    <script src="tests.js" charset="utf-8"></script>
+    <script src="controller.js"></script>
+</body>
+</html>
