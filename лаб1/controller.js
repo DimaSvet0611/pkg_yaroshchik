@@ -8,6 +8,17 @@
             return val;
         }
     }
+    function clampInput(el) {
+        var v = parseFloat(el.value);
+        if (isNaN(v)) v = 0;
+        var min = parseFloat(el.min);
+        var max = parseFloat(el.max);
+        if (!isNaN(min) && v < min) v = min;
+        if (!isNaN(max) && v > max) v = max;
+        el.value = v;
+        return v;
+    }
+
     function setVal(id, val, skipId) {
         var v;
         if (typeof val === 'number' && !Number.isInteger(val)) {
@@ -53,10 +64,14 @@
 
         if (skip !== 'color-picker') picker.value = toHex(r, g, b);
 
-        var xyz = Model.rgbToXyz(r, g, b, illum.value);
-        setVal('xyz-x', xyz.x, skip);
-        setVal('xyz-y', xyz.y, skip);
-        setVal('xyz-z', xyz.z, skip);
+        var isXyz = skip === 'xyz-x' || skip === 'xyz-y' || skip === 'xyz-z' || skip === 'num-x' || skip === 'num-y' || skip === 'num-z';
+
+        if (!isXyz) {
+            var xyz = Model.rgbToXyz(r, g, b, illum.value);
+            setVal('xyz-x', xyz.x, skip);
+            setVal('xyz-y', xyz.y, skip);
+            setVal('xyz-z', xyz.z, skip);
+        }
 
         if (outOfBounds) {
             warning.classList.remove('hidden');
@@ -64,10 +79,14 @@
             warning.classList.add('hidden');
         }
 
-        var hls = Model.rgbToHls(r, g, b);
-        setVal('hls-h', hls.h, skip);
-        setVal('hls-l', hls.l, skip);
-        setVal('hls-s', hls.s, skip);
+        var isHls = skip === 'hls-h' || skip === 'hls-l' || skip === 'hls-s' || skip === 'num-h' || skip === 'num-l' || skip === 'num-s';
+
+        if (!isHls) {
+            var hls = Model.rgbToHls(r, g, b);
+            setVal('hls-h', hls.h, skip);
+            setVal('hls-l', hls.l, skip);
+            setVal('hls-s', hls.s, skip);
+        }
 
         document.getElementById('rgb-r').style.background = 'linear-gradient(to right, rgb(0,' + g + ',' + b + '), rgb(255,' + g + ',' + b + '))';
         document.getElementById('rgb-g').style.background = 'linear-gradient(to right, rgb(' + r + ',0,' + b + '), rgb(' + r + ',255,' + b + '))';
@@ -80,8 +99,8 @@
         var el = document.getElementById(id);
         var num = document.getElementById('num-' + id.split('-')[1]);
         function handle(e) { update(getVal('rgb-r'), getVal('rgb-g'), getVal('rgb-b'), e.target.id); }
-        el.addEventListener('input', handle);
-        num.addEventListener('input', function (e) { el.value = e.target.value; handle(e); });
+        el.addEventListener('input', function (e) { num.value = el.value; handle(e); });
+        num.addEventListener('input', function (e) { el.value = clampInput(num); handle(e); });
     });
 
     ['xyz-x', 'xyz-y', 'xyz-z'].forEach(function (id) {
@@ -91,8 +110,8 @@
             var rgb = Model.xyzToRgb(getVal('xyz-x'), getVal('xyz-y'), getVal('xyz-z'), illum.value, strategy.value);
             update(rgb.r, rgb.g, rgb.b, e.target.id, rgb.outOfBounds);
         }
-        el.addEventListener('input', handle);
-        num.addEventListener('input', function (e) { el.value = e.target.value; handle(e); });
+        el.addEventListener('input', function (e) { num.value = el.value; handle(e); });
+        num.addEventListener('input', function (e) { el.value = clampInput(num); handle(e); });
     });
 
     ['hls-h', 'hls-l', 'hls-s'].forEach(function (id) {
@@ -102,8 +121,8 @@
             var rgb = Model.hlsToRgb(getVal('hls-h'), getVal('hls-l'), getVal('hls-s'));
             update(rgb.r, rgb.g, rgb.b, e.target.id);
         }
-        el.addEventListener('input', handle);
-        num.addEventListener('input', function (e) { el.value = e.target.value; handle(e); });
+        el.addEventListener('input', function (e) { num.value = el.value; handle(e); });
+        num.addEventListener('input', function (e) { el.value = clampInput(num); handle(e); });
     });
 
     [illum, strategy].forEach(function (el) {
