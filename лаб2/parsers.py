@@ -17,6 +17,15 @@ EXT_TO_FORMAT = {
 }
 
 
+A4_W_IN, A4_H_IN = 210 / 25.4, 297 / 25.4
+
+def estimate_dpi_a4(w, h):
+    if w <= 0 or h <= 0:
+        return 'не определено'
+    sw, sh = (A4_H_IN, A4_W_IN) if w > h else (A4_W_IN, A4_H_IN)
+    d = round(max(w / sw, h / sh))
+    return f'{d} x {d} (расчётное, по A4)'
+
 class CorruptedFile(Exception):
     pass
 
@@ -112,7 +121,7 @@ def parse_gif(f, filesize):
         raise CorruptedFile("отсутствует GIF Trailer (0x3B) в конце файла")
 
     return {
-        'width': w, 'height': h, 'dpi': 'не поддерживается форматом',
+        'width': w, 'height': h, 'dpi': estimate_dpi_a4(w, h),
         'depth': f'{gct_bits} бит (палитра, {colors} цветов)' if gct_flag else 'нет глобальной палитры',
         'compression': 'LZW (стандарт GIF)',
     }
@@ -129,8 +138,9 @@ def parse_pcx(f, filesize):
     if xmax < xmin or ymax < ymin or nplanes == 0 or nplanes > 4 or bpp1 not in (1, 2, 4, 8):
         raise CorruptedFile("нарушена согласованность полей заголовка PCX")
     w, h = xmax - xmin + 1, ymax - ymin + 1
+    dpi_str = f'{hdpi} x {vdpi}' if (hdpi > 0 and vdpi > 0) else estimate_dpi_a4(w, h)
     return {
-        'width': w, 'height': h, 'dpi': f'{hdpi} x {vdpi}',
+        'width': w, 'height': h, 'dpi': dpi_str,
         'depth': f'{bpp1 * nplanes} бит/пиксель ({bpp1} x {nplanes} плоск.)',
         'compression': 'RLE' if encoding == 1 else 'без сжатия',
     }
@@ -144,26 +154,25 @@ _TIFF_COMPRESSION = {
 }
 
 
-def _tiff_read_value(buf, endian, tag_type, count, value_off, file_end_abs, base):
+def _tiff_read_value(f, endian, tag_type, count, value_off, filesize):
     size = _TIFF_TYPE_SIZE.get(tag_type, 1)
     total = size * count
     fmt_char = {1: 'B', 2: 'c', 3: 'H', 4: 'I', 6: 'b', 7: 'B', 8: 'h', 9: 'i', 11: 'f', 12: 'd'}.get(tag_type)
+    
     if total <= 4:
-        data = struct.pack('<I' if endian == '<' else '>I', value_off)[:4]
-        at_abs = None
+        data = struct.pack('<I' if endian == '<' else '>I', value_off)[:total]
     else:
-        at_abs = value_off
-        if at_abs + total > file_end_abs:
+        if value_off + total > filesize:
             raise CorruptedFile("смещение тега TIFF выходит за пределы файла")
-        data = buf[at_abs - base: at_abs - base + total]
+        f.seek(value_off)
+        data = f.read(total)
         if len(data) < total:
             raise CorruptedFile("не удалось прочитать значение тега TIFF (файл обрезан)")
 
     if tag_type == 5 or tag_type == 10: 
         vals = []
-        src = buf[at_abs - base: at_abs - base + total] if at_abs is not None else data
         for i in range(count):
-            num, den = struct.unpack_from(endian + ('II' if tag_type == 5 else 'ii'), src, i * 8)
+            num, den = struct.unpack_from(endian + ('II' if tag_type == 5 else 'ii'), data, i * 8)
             vals.append(num / den if den else 0)
         return vals[0] if count == 1 else vals
     if tag_type == 2:
@@ -187,22 +196,27 @@ def parse_tiff(f, filesize):
     if ifd_off + 2 > filesize:
         raise CorruptedFile("смещение IFD выходит за пределы файла")
 
-    f.seek(0)
-    buf = f.read(min(filesize, 1 << 20))
-    base = 0
+    f.seek(ifd_off)
+    count_bytes = f.read(2)
+    if len(count_bytes) < 2:
+        raise CorruptedFile("не удалось прочитать количество записей IFD")
+    count, = struct.unpack_from(endian + 'H', count_bytes, 0)
 
-    count, = struct.unpack_from(endian + 'H', buf, ifd_off)
+    ifd_data_size = count * 12 + 4
+    if ifd_off + 2 + ifd_data_size > filesize:
+        raise CorruptedFile("запись IFD выходит за пределы файла")
+
+    ifd_buf = f.read(count * 12)
     tags = {}
     for i in range(count):
-        eo = ifd_off + 2 + i * 12
-        if eo + 12 > len(buf):
-            raise CorruptedFile("запись IFD выходит за пределы прочитанного буфера")
-        tag, ttype, tcount = struct.unpack_from(endian + 'HHI', buf, eo)
-        value_off_bytes = buf[eo + 8: eo + 12]
-        value_off = struct.unpack(endian + 'I', value_off_bytes)[0]
+        eo = i * 12
+        if eo + 12 > len(ifd_buf):
+            break
+        tag, ttype, tcount = struct.unpack_from(endian + 'HHI', ifd_buf, eo)
+        value_off = struct.unpack_from(endian + 'I', ifd_buf, eo + 8)[0]
         try:
-            tags[tag] = _tiff_read_value(buf, endian, ttype, tcount, value_off, filesize, base)
-        except (struct.error, IndexError):
+            tags[tag] = _tiff_read_value(f, endian, ttype, tcount, value_off, filesize)
+        except (struct.error, IndexError, CorruptedFile):
             tags[tag] = None
 
     w, h = tags.get(256), tags.get(257)
@@ -214,14 +228,19 @@ def parse_tiff(f, filesize):
     comp = _TIFF_COMPRESSION.get(tags.get(259), f"код {tags.get(259)}")
     xres = tags.get(282)
     yres = tags.get(283, xres)
-    dpi_str = f'{round(xres)} x {round(yres)}' if xres else 'не задано'
+    unit = tags.get(296, 2)
+    if xres and xres > 0:
+        k = 2.54 if unit == 3 else 1
+        dpi_str = f'{round(xres * k)} x {round(yres * k)}'
+        if unit == 3:
+            dpi_str += ' (из точек/см)'
+    else:
+        dpi_str = estimate_dpi_a4(w, h)
     return {
         'width': w, 'height': h, 'dpi': dpi_str,
         'depth': f'{bps * spp} бит/пиксель ({bps} x {spp} канал(ов), всего тегов: {len(tags)})',
         'compression': comp,
     }
-
-
 
 _SOF_NAMES = {
     0xC0: 'Baseline DCT', 0xC1: 'Extended sequential DCT',
@@ -265,8 +284,12 @@ def parse_jpeg(f, filesize):
             precision = buf[off + 4]
             h, w = struct.unpack_from('>HH', buf, off + 5)
             nc = buf[off + 9]
+            if dpi_str == 'не задано' or 'только соотношение сторон' in dpi_str:
+                dpi_val = estimate_dpi_a4(w, h)
+            else:
+                dpi_val = dpi_str
             return {
-                'width': w, 'height': h, 'dpi': dpi_str,
+                'width': w, 'height': h, 'dpi': dpi_val,
                 'depth': f'{precision * nc} бит/пиксель ({precision} x {nc} канал(ов))',
                 'compression': f'JPEG ({_SOF_NAMES[marker]})',
             }
@@ -283,10 +306,6 @@ HEAD_PROBE = 8
 
 
 def read_metadata(path: str):
-    """
-    Открывает файл, определяет формат по сигнатуре (игнорируя расширение)
-    и возвращает словарь с результатом. Никогда не бросает исключение наружу.
-    """
     ext = os.path.splitext(path)[1].lower()
     expected = EXT_TO_FORMAT.get(ext)
     try:

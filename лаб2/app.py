@@ -107,11 +107,12 @@ class App(tk.Tk):
                     self._total = total
                     self.progress['maximum'] = max(total, 1)
                     self.status_lbl.config(text=f"Найдено файлов: {total}. Обработка…")
-                elif kind == 'row':
-                    done_count += 1
-                    self._done_count = done_count
-                    self.all_rows.append(payload)
-                    self._insert_row(payload)
+                elif kind == 'rows_batch':
+                    for row in payload:
+                        done_count += 1
+                        self._done_count = done_count
+                        self.all_rows.append(row)
+                        self._insert_row(row)
                     self.progress['value'] = done_count
                 elif kind == 'done':
                     dt = time.time() - self.t0
