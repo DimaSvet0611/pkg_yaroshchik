@@ -3,6 +3,7 @@ import random
 import time
 import numpy as np
 import pygame
+import algos as al
 
 LW, LH = 1440, 880
 EPS = 1e-9
@@ -20,6 +21,8 @@ GREEN = (120, 220, 120)
 BLUE = (96, 150, 255)
 BASE = (110, 205, 240)
 
+CEPS = 1e-7
+CLIP_NAMES = ["Отсечение: выкл", "Рёбра: средняя точка", "Рёбра: Сайрус-Бек", "Грани: Уайлер-Атертон"]
 LETTER_YA = [(0, 0), (15, 0), (30, 48), (46, 48), (46, 0), (60, 0), (60, 100), (8, 100), (8, 48)]
 LETTER_HOLE = [(22, 62), (46, 62), (46, 86), (22, 86)]
 
@@ -262,6 +265,7 @@ class Mesh:
             feat.add(tuple(sorted((bh(k), bh(k + 1)))))
             feat.add((fh(k), bh(k)))
         self.feat = sorted(feat)
+        self.caps = [(list(range(no)), list(range(no, tot))), (list(range(tot, tot + no)), list(range(tot + no, 2 * tot)))]
         use = {}
         for t in tris:
             for e in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
@@ -311,6 +315,92 @@ class Mesh:
 
     def euler(self):
         return len(self.verts) - len(self.edges) + len(self.tris)
+
+def code3(p, b):
+    c = 0
+    for i in range(3):
+        if p[i] < b[i] - CEPS:
+            c |= 1 << (2 * i)
+        elif p[i] > b[i + 3] + CEPS:
+            c |= 2 << (2 * i)
+    return c
+
+def midpoint3(a, b, box):
+    stack = [(a, b)]
+    found = []
+    while stack:
+        p, q = stack.pop()
+        cp, cq = code3(p, box), code3(q, box)
+        if cp & cq:
+            continue
+        if not (cp | cq):
+            found.append((p, q))
+            continue
+        if length(sub(p, q)) < CEPS:
+            continue
+        m = [(p[i] + q[i]) / 2 for i in range(3)]
+        stack.append((m, q))
+        stack.append((p, m))
+    if not found:
+        return None
+    return [found[0][0], found[-1][1]]
+
+def box_planes(b):
+    return [((b[0], 0, 0), (1, 0, 0)), ((b[3], 0, 0), (-1, 0, 0)),
+            ((0, b[1], 0), (0, 1, 0)), ((0, b[4], 0), (0, -1, 0)),
+            ((0, 0, b[2]), (0, 0, 1)), ((0, 0, b[5]), (0, 0, -1))]
+
+def cyrus3(a, b, planes):
+    d = sub(b, a)
+    t0, t1 = 0.0, 1.0
+    for q, n in planes:
+        num = dot(n, sub(a, q))
+        den = dot(n, d)
+        if abs(den) < CEPS:
+            if num < -CEPS:
+                return None
+            continue
+        t = -num / den
+        if den > 0:
+            t0 = max(t0, t)
+        else:
+            t1 = min(t1, t)
+    if t0 > t1 + CEPS:
+        return None
+    t1 = max(t0, t1)
+    return [[a[i] + t0 * d[i] for i in range(3)], [a[i] + t1 * d[i] for i in range(3)]]
+
+def cut_by_plane(poly, q, n):
+    out = []
+    for i in range(len(poly)):
+        a, b = poly[i], poly[(i + 1) % len(poly)]
+        da, db = dot(n, sub(a, q)), dot(n, sub(b, q))
+        if da >= 0:
+            out.append(a)
+        if (da >= 0) != (db >= 0):
+            t = da / (da - db)
+            out.append([a[k] + t * (b[k] - a[k]) for k in range(3)])
+    return out
+
+def clip_face(rings, box):
+    outer = rings[0]
+    n = [0, 0, 0]
+    for i in range(2, len(outer)):
+        n = cross(sub(outer[1], outer[0]), sub(outer[i], outer[0]))
+        if length(n) > 1e-6:
+            break
+    o = outer[0]
+    ex = unit(sub(outer[1], o))
+    ey = cross(unit(n), ex)
+    flat = lambda p: (dot(sub(p, o), ex), dot(sub(p, o), ey))
+    back = lambda x, y: [o[k] + x * ex[k] + y * ey[k] for k in range(3)]
+    sheet = [back(-3000, -3000), back(3000, -3000), back(3000, 3000), back(-3000, 3000)]
+    for q, nn in box_planes(box):
+        sheet = cut_by_plane(sheet, q, nn)
+    if len(sheet) < 3:
+        return []
+    loops = al.weiler_atherton([[flat(p) for p in r] for r in rings], [flat(p) for p in sheet])
+    return [[back(x, y) for x, y in loop] for loop in loops]
 
 def mesh_stats(world, tris):
     n = len(world)
@@ -406,6 +496,13 @@ class App:
         self.render_ms = 0.0
         self.drawn = 0
         self.kind = "part"
+        self.clip_mode = 0
+        self.clip_stale = True
+        self.box = None
+        self.clip_segs = []
+        self.clip_loops = []
+        self.clip_diff = 0.0
+        self.clip_miss = 0
         self.fields = []
         self.buttons = []
         self.heads = []
@@ -462,10 +559,15 @@ class App:
         self.heads.append(("ИСТОЧНИК СВЕТА", y))
         self.f_light = self.add_fields(y + 22, ["Lx", "Ly", "Lz"], ["160", "220", "-260"])
         y += 66
+        self.heads.append(("ОТСЕЧЕНИЕ ПАРАЛЛЕЛЕПИПЕДОМ", y))
+        self.f_box = self.add_fields(y + 22, ["x0", "y0", "z0"], ["-50", "-50", "0"])
+        self.f_box += self.add_fields(y + 54, ["x1", "y1", "z1"], ["50", "50", "40"])
+        self.clip_btn = Button(16, y + 86, 288, CLIP_NAMES[0], self.next_clip)
+        self.buttons.append(self.clip_btn)
+        y += 132
         self.buttons.append(Button(16, y, 288, "Сброс преобразований", self.reset, hot=True))
         self.buttons.append(Button(16, y + 36, 288, "Каркас поверх тел: нет", self.toggle_wire))
         self.wire_btn = self.buttons[-1]
-        self.hint_y = y + 78
 
     def generate_from_field(self):
         try:
@@ -502,6 +604,41 @@ class App:
         self.world = [apply(self.M, v) for v in self.mesh.verts]
         self.center, self.area, self.vol = mesh_stats(self.world, self.mesh.tris)
         self.dirty = True
+        self.clip_stale = True
+
+    def next_clip(self):
+        self.clip_mode = (self.clip_mode + 1) % len(CLIP_NAMES)
+        self.clip_btn.label = CLIP_NAMES[self.clip_mode]
+        self.clip_stale = True
+        self.dirty = True
+
+    def run_clip(self):
+        self.clip_stale = False
+        self.clip_segs, self.clip_loops, self.box = [], [], None
+        self.clip_diff, self.clip_miss = 0.0, 0
+        if self.clip_mode == 0:
+            return
+        v = self.nums(self.f_box)
+        if not v:
+            return
+        box = [min(v[i], v[i + 3]) for i in range(3)] + [max(v[i], v[i + 3]) for i in range(3)]
+        self.box = box
+        if self.clip_mode == 3:
+            for outer, hole in self.mesh.caps:
+                rings = [[self.world[i][:3] for i in outer], [self.world[i][:3] for i in hole]]
+                self.clip_loops += clip_face(rings, box)
+            return
+        planes = box_planes(box)
+        for a, b in self.mesh.feat:
+            p, q = self.world[a][:3], self.world[b][:3]
+            m, c = midpoint3(p, q, box), cyrus3(p, q, planes)
+            if (m is None) != (c is None):
+                self.clip_miss += 1
+            elif m:
+                self.clip_diff = max(self.clip_diff, max(abs(m[i][k] - c[i][k]) for i in range(2) for k in range(3)))
+            res = m if self.clip_mode == 1 else c
+            if res:
+                self.clip_segs.append(res)
 
     def nums(self, fields):
         try:
@@ -571,6 +708,8 @@ class App:
 
     def render_main(self):
         t0 = time.perf_counter()
+        if self.clip_stale:
+            self.run_clip()
         w, h = self.main_r[2], self.main_r[3]
         buf = np.empty((w, h, 3), np.uint8)
         grad = np.linspace(0, 1, h)[None, :, None]
@@ -674,6 +813,25 @@ class App:
                         self.text(nm, s[0] + 7, s[1] - 9, ACCENT, self.f_s)
         except ValueError:
             pass
+        if self.box:
+            b = self.box
+            for i in range(8):
+                for k in range(3):
+                    if not (i >> k) & 1:
+                        c1 = [b[j + 3 * ((i >> j) & 1)] for j in range(3)]
+                        c2 = [b[j + 3 * (((i | (1 << k)) >> j) & 1)] for j in range(3)]
+                        a1, a2 = pt(c1), pt(c2)
+                        if a1 and a2:
+                            pygame.draw.line(self.canvas, ACCENT, a1, a2, 1)
+            for p, q in self.clip_segs:
+                a1, a2 = pt(p), pt(q)
+                if a1 and a2:
+                    pygame.draw.line(self.canvas, MINT, a1, a2, 4)
+            for loop in self.clip_loops:
+                for i in range(len(loop)):
+                    a1, a2 = pt(loop[i]), pt(loop[(i + 1) % len(loop)])
+                    if a1 and a2:
+                        pygame.draw.line(self.canvas, MINT, a1, a2, 3)
         s = pt(self.light_pos())
         if s:
             pygame.draw.circle(self.canvas, (255, 235, 120), (int(s[0]), int(s[1])), 7)
@@ -715,6 +873,15 @@ class App:
         for a_, b_ in self.mesh.feat:
             pa, pb = self.world[a_], self.world[b_]
             pygame.draw.line(self.canvas, BASE, (tx(pa[ix]), ty(pa[iy])), (tx(pb[ix]), ty(pb[iy])), 1)
+        if self.box:
+            b = self.box
+            corners = [(tx(b[ix]), ty(b[iy])), (tx(b[ix + 3]), ty(b[iy])), (tx(b[ix + 3]), ty(b[iy + 3])), (tx(b[ix]), ty(b[iy + 3]))]
+            pygame.draw.polygon(self.canvas, ACCENT, corners, 1)
+            for p, q in self.clip_segs:
+                pygame.draw.line(self.canvas, MINT, (tx(p[ix]), ty(p[iy])), (tx(q[ix]), ty(q[iy])), 3)
+            for loop in self.clip_loops:
+                pts = [(tx(p[ix]), ty(p[iy])) for p in loop]
+                pygame.draw.polygon(self.canvas, MINT, pts, 2)
         self.text("масштаб: 1 деление = %g" % step, x0 + w - 150, y0 + 8, DIM, self.f_s)
 
     def draw_info(self):
@@ -751,8 +918,12 @@ class App:
         self.text("центр масс (%.2f; %.2f; %.2f)" % self.center, x, r[1] + 106, INK, self.f_s)
         self.text("площадь поверхности %.1f" % self.area, x, r[1] + 128, INK, self.f_s)
         self.text("знаковый объём %.1f" % self.vol, x, r[1] + 150, INK, self.f_s)
-        self.text("граней нарисовано %d из %d" % (self.drawn, F), x, r[1] + 182, DIM, self.f_s)
-        self.text("растеризация %.1f мс, %d FPS" % (self.render_ms, self.clock.get_fps()), x, r[1] + 202, DIM, self.f_s)
+        if self.clip_mode in (1, 2):
+            self.text("видно рёбер %d из %d" % (len(self.clip_segs), len(m.feat)), x, r[1] + 172, MINT, self.f_s)
+            self.text("СТ и СБ: %d расхождений, макс. %.1e" % (self.clip_miss, self.clip_diff), x, r[1] + 190, DIM, self.f_s)
+        elif self.clip_mode == 3:
+            self.text("контуров после отсечения: %d" % len(self.clip_loops), x, r[1] + 172, MINT, self.f_s)
+        self.text("растеризация %.1f мс, %d FPS" % (self.render_ms, self.clock.get_fps()), x, r[1] + 210, DIM, self.f_s)
 
     def draw_side(self):
         self.canvas.fill(BG)
@@ -782,10 +953,6 @@ class App:
             pygame.draw.polygon(self.canvas, LINE, cut_box(b.r, 6), 1)
             tw = self.f_m.size(b.label)[0]
             self.text(b.label, b.r[0] + (b.r[2] - tw) // 2, b.r[1] + (b.r[3] - 18) // 2, BG if b.hot else INK)
-        y = self.hint_y
-        for line in ("Tab - следующее поле, Enter - снять фокус", "Отрицательный масштаб даёт зеркало", "Свет - точечный, координаты в мировой СК"):
-            self.text(line, 16, y, DIM, self.f_s)
-            y += 18
 
     def draw(self):
         self.mouse = self.to_logical(pygame.mouse.get_pos())
@@ -830,6 +997,7 @@ class App:
         elif e.unicode and e.unicode in "0123456789-+.,eE" and len(f.text) < (f.r[2] - (24 if len(f.label) > 1 else 18) - 12) // 8:
             f.text += e.unicode
         self.dirty = True
+        self.clip_stale = True
 
     def click(self, pos):
         for b in self.buttons:
